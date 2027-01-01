@@ -28,7 +28,7 @@ function storeData() {
   if (!data) return;
   var copy = JSON.parse(JSON.stringify(data));
   delete copy.pending; delete copy.fees; delete copy.feesView; delete copy.dups; delete copy.myFees; delete copy.sameNo; delete copy.ids; delete copy.feeRates;
-  copy.members.concat([copy.me]).forEach(function (m) { delete m.code; delete m.sent; delete m.joined; delete m.reference; delete m.dob; delete m.dom; delete m.registered; delete m.blood; delete m.emergency; });
+  copy.members.concat([copy.me]).forEach(function (m) { delete m.code; delete m.sent; delete m.joined; delete m.reference; delete m.notDup; delete m.dob; delete m.dom; delete m.registered; delete m.blood; delete m.emergency; });
   copy.admin = false;
   write('lpgc_data', copy);
 }
@@ -340,7 +340,7 @@ function findDuplicates() {
   (data.dups || []).forEach(function (g) { g.drop.forEach(function (no) { auto[no] = 1; }); });
   function group(key) {
     var map = {};
-    data.members.filter(function (m) { return !auto[m.no]; }).forEach(function (m) { var k = key(m); if (k) (map['k' + k] = map['k' + k] || []).push(m); });
+    data.members.filter(function (m) { return !auto[m.no] && !m.notDup; }).forEach(function (m) { var k = key(m); if (k) (map['k' + k] = map['k' + k] || []).push(m); });
     return Object.keys(map).map(function (k) { return map[k]; }).filter(function (g) { return g.length > 1; });
   }
   function plain(m) { return m.name.toLowerCase().replace(/\b(mr|mrs|ms|shri|smt|sh|dr|ca|ji)\b/g, '').replace(/[^a-z\u0900-\u097f]/g, ''); }
@@ -389,16 +389,24 @@ function drawIds() {
   }
   $('iq').value = idQuery; $('iq').oninput = function () { idQuery = this.value; list(); }; list();
 }
-var dupOpen = false, mergeOpen = false;
+var dupOpen = false, mergeOpen = false, separate = {}; // separate: unticked entries
 function drawDuplicates() {
   var sets = findDuplicates(), total = sets.reduce(function (a, s) { return a + s[1].length; }, 0);
   var merge = data.dups || [], extra = merge.reduce(function (a, g) { return a + g.drop.length; }, 0), byNo = {};
+  function all(g) { return [g.keep].concat(g.drop); }
+  function count() { return merge.reduce(function (a, g) { return a + Math.max(0, all(g).filter(function (no) { return !separate[no]; }).length - 1); }, 0); }
+  function skipped() { var out = []; merge.forEach(function (g) { all(g).forEach(function (no) { if (separate[no]) out.push(no); }); }); return out; }
+  function label() { var n = count(), k = skipped().length; return n ? 'Merge ' + n + (k ? ' ticked' : '') + (n === 1 ? ' entry' : ' entries') : 'Keep all as separate people'; }
   data.members.forEach(function (m) { byNo[m.no] = m; });
   function who(no) { var m = byNo[no]; return m ? esc(m.name) + ' <span class="sub">' + esc(idText(m)) + (m.photo ? ', has photo' : '') + (m.mobile ? ', ' + esc(m.mobile) : '') + '</span>' : 'Entry ' + esc(no); }
   $('dups').innerHTML = '<h3>Duplicate members</h3>' + (data.sameNo || []).map(function (x) {
     return '<div class="panel"><b>Two members have ' + esc(x.column) + ' ' + esc(x.no) + '</b><p class="sub">' + esc(x.names) + '. Give one of them an unused number in that column of the Sheet.</p></div>';
-  }).join('') + (extra ? '<div class="panel"><p><b>' + extra + ' repeated ' + (extra === 1 ? 'entry' : 'entries') + ' found</b></p><p class="sub">The entry with a photo and the most details is kept. Its blanks are filled from the others, and the others are hidden.</p><div class="wrap"><button class="big" id="mergeb">Merge all</button><button class="big alt" id="mlist">' + (mergeOpen ? 'Hide list' : 'See the list first') + '</button></div>' +
-    (mergeOpen ? merge.map(function (g) { return '<div class="paid">Keep: ' + who(g.keep) + g.drop.map(function (no) { return '<br>Hide: ' + who(no); }).join('') + '</div>'; }).join('') : '') + '</div>' : '') +
+  }).join('') + (extra ? '<div class="panel"><p><b>' + extra + ' repeated ' + (extra === 1 ? 'entry' : 'entries') + ' found</b></p><p class="sub">The entry with a photo and the most details is kept. Its blanks are filled from the others, and the others are hidden.</p><div class="wrap"><button class="big" id="mergeb">' + label() + '</button><button class="big alt" id="mlist">' + (mergeOpen ? 'Hide list' : 'See the list first') + '</button></div>' +
+    (mergeOpen ? '<p class="sub" style="margin-top:12px">Untick anyone who is a different person. They stay as a separate member.</p>' + merge.map(function (g) {
+      return '<div class="paid">' + all(g).map(function (no) {
+        return '<label class="tick"><input type="checkbox" data-sep="' + esc(no) + '"' + (separate[no] ? '' : ' checked') + '><span>' + who(no) + (String(no) === String(g.keep) ? ' <i class="tag">best entry</i>' : '') + '</span></label>';
+      }).join('') + '</div>';
+    }).join('') : '') + '</div>' : '') +
     (!total ? (extra ? '' : '<p class="sub">No duplicates found.</p>') :
     '<button class="big alt" id="dupb">' + (dupOpen ? 'Hide' : 'Check ' + total + ' unclear case' + (total === 1 ? '' : 's')) + '</button>' + (!dupOpen ? '' : sets.map(function (s) {
       return s[1].length ? '<p style="margin:16px 0 8px"><b>' + s[0] + '</b></p>' + s[1].map(function (g) {
@@ -409,11 +417,15 @@ function drawDuplicates() {
         }).join('') + '</div>';
       }).join('') : '';
     }).join('')));
+  each('[data-sep]', function (c) {
+    c.onchange = function () { if (c.checked) delete separate[c.dataset.sep]; else separate[c.dataset.sep] = 1; $('mergeb').textContent = label(); };
+  });
   if ($('mlist')) $('mlist').onclick = function () { mergeOpen = !mergeOpen; drawDuplicates(); };
   if ($('mergeb')) $('mergeb').onclick = function () {
-    if (!confirm('Merge ' + extra + ' repeated entries?')) return;
-    this.disabled = true; this.textContent = 'Merging…';
-    change('merge', {}, null, function (r) { data.dups = []; drawDuplicates(); toast(r.merged + ' repeated entries merged'); });
+    var n = count(), skip = skipped();
+    if (!confirm((n ? 'Merge ' + n + (n === 1 ? ' entry' : ' entries') : 'Merge nothing') + (skip.length ? ' and keep ' + skip.length + ' unticked as separate' : '') + '?')) return;
+    this.disabled = true; this.textContent = 'Saving…';
+    change('merge', {skip: skip}, null, function (r) { data.dups = []; separate = {}; drawDuplicates(); toast(r.merged ? r.merged + (r.merged === 1 ? ' entry merged' : ' entries merged') : 'Kept as separate people'); });
   };
   if ($('dupb')) $('dupb').onclick = function () { dupOpen = !dupOpen; drawDuplicates(); };
   each('[data-dup]', function (b) {
