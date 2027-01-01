@@ -10,7 +10,10 @@ function each(sel, fn) { Array.prototype.forEach.call(view.querySelectorAll(sel)
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
 function toast(t) { var m = $('msg'); m.textContent = t; m.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(function () { m.hidden = true; }, 4000); }
 var ID_PREFIX = 'LVP-'; // change this to change how every member ID looks
-function memberId(no) { return ID_PREFIX + String(no).padStart(3, '0'); }
+// m.no is a fixed number used inside the app. m.id is the Membership ID people see.
+function memberId(m) { return m && m.id ? ID_PREFIX + String(m.id).padStart(3, '0') : ''; }
+function idText(m) { return memberId(m) || 'No ID yet'; }
+function idGroup(m) { var r = data.idRule; return !m.id || !r ? '' : m.id <= r.founders ? 'Founding member' : m.id <= r.founders + r.team ? 'Team' : ''; }
 function phone(x) { var d = String(x || '').replace(/\D/g, '').slice(-10); return d.length === 10 ? d : ''; }
 function api(body) {
   if (!API_URL) return Promise.reject(new Error('App is not set up yet: add API_URL in config.js'));
@@ -24,7 +27,7 @@ function call(action, extra) { return api(Object.assign({action: action}, login,
 function storeData() {
   if (!data) return;
   var copy = JSON.parse(JSON.stringify(data));
-  delete copy.pending; delete copy.fees; delete copy.feesView; delete copy.dups; delete copy.sameNo; delete copy.feeRates;
+  delete copy.pending; delete copy.fees; delete copy.feesView; delete copy.dups; delete copy.myFees; delete copy.sameNo; delete copy.ids; delete copy.feeRates;
   copy.members.concat([copy.me]).forEach(function (m) { delete m.code; delete m.sent; delete m.joined; delete m.reference; delete m.dob; delete m.dom; delete m.registered; delete m.blood; delete m.emergency; });
   copy.admin = false;
   write('lpgc_data', copy);
@@ -212,9 +215,9 @@ function editForm(box, m, cancel) {
   var iso = /^\d{4}-\d\d-\d\d$/, dom = m.dom || '', set = dom === 'Unmarried' || dom === 'Not shared';
   var fields = (data.admin ? [['name','Name'],['mobile','Mobile number','tel']] : []).concat([['dob','Date of birth','date'],['dom','Marriage anniversary'],['address','Home address, ending with PIN code'],
     ['email','Email'],['occupation','Occupation or business'],['occAddress','Business address'],['business','Services offered'],['native','Native place'],['assoc','Other organisations'],
-    ['blood','Blood group (only admins see this)'],['emergency','Emergency contact (only admins see this)']], data.admin ? [['reference','Reference'],['registered','Registered on','date']] : []);
+    ['blood','Blood group (only admins see this)'],['emergency','Emergency contact (only admins see this)']], data.admin ? [['reference','Reference'],['registered','Registered on','date']].concat(!data.idRule || m.id > data.idRule.founders + data.idRule.team ? [] : [['idno','Membership ID number, 1 to ' + (data.idRule.founders + data.idRule.team) + ' (founders and team only)','tel']]) : []);
   box.innerHTML = '<form id="ef"><h3>Edit details</h3>' + fields.map(function (f) {
-    var v = String(m[f[0]] || ''), id = 'e-' + f[0];
+    var v = String((f[0] === 'idno' ? m.id : m[f[0]]) || ''), id = 'e-' + f[0];
     if (f[0] === 'dom') return '<label for="e-ms">' + f[1] + '</label><select id="e-ms"><option value="">Not given</option><option value="date">Married, enter date</option><option>Unmarried</option><option>Not shared</option></select>' +
       '<div id="e-domw"><label for="e-dom">Anniversary date</label><input id="e-dom" type="date" min="1900-01-01" max="' + data.today + '" value="' + (iso.test(v) ? v : '') + '"></div>' + (v && !set && !iso.test(v) ? '<p class="sub">Saved now as: ' + esc(v) + '</p>' : '');
     var date = f[2] === 'date';
@@ -239,12 +242,22 @@ function editForm(box, m, cancel) {
     save.disabled = true; save.textContent = 'Saving…';
     // Waits for the server, so nothing typed is lost if a field is not accepted
     change('edit', {no: m.no, check: m.name, form: form}, null, function () {
-      data.members.concat([data.me]).forEach(function (x) { if (x.no === m.no) Object.assign(x, form); });
+      data.members.concat([data.me]).forEach(function (x) { if (x.no === m.no) { Object.assign(x, form); if (form.idno) x.id = Number(form.idno); } });
       if (form.mobile && m.no === data.me.no) { login.mobile = form.mobile; write('lpgc_login', login); }
       storeData(); box.innerHTML = ''; render(); toast('Details saved');
     }).then(function () { if (document.body.contains(save)) { save.disabled = false; save.textContent = 'Save details'; } });
   };
   box.scrollIntoView({block: 'start'});
+}
+// A member's own membership status, on the Me tab
+function myMembership() {
+  var f = data.myFees;
+  if (!f) return '';
+  var left = Math.max(0, f.due - f.paid);
+  var list = f.list.slice().sort(function (a, b) { return b.year - a.year || (a.paidOn < b.paidOn ? 1 : -1); });
+  return '<div class="panel" id="myfee"><h3 style="margin-top:0">Membership ' + f.year + '</h3><p class="status ' + (left ? 'due' : 'ok') + '">' + (left ? (f.paid ? rupees(left) + ' still to pay' : 'Payment not recorded yet') : 'Paid ✓') + '</p>' +
+    (left ? '<p class="sub">' + (f.type === 'joining' ? 'Joining' : 'Renewal') + ' fee is ' + rupees(f.due) + '. If you have already paid, please tell the committee so they can record it.</p>' : '') +
+    (list.length ? '<div class="paid"><table><tr><th>Year</th><th>Amount</th><th>Date</th></tr>' + list.map(function (p) { return '<tr><td>' + esc(p.year) + '</td><td>' + rupees(p.amount) + '</td><td>' + esc(dmy(p.paidOn)) + '</td></tr>'; }).join('') + '</table></div>' : '') + '</div>';
 }
 // Year, amount and date of each membership payment, newest first
 function membership(m) {
@@ -263,14 +276,15 @@ function drawMembers() {
     if (onlyBusiness && !(m.business || m.occupation)) return false;
     return !q || [m.name, m.occupation, m.address, m.native, m.business, m.blood, m.mobile].join(' ').toLowerCase().indexOf(q) > -1;
   });
+  found.sort(function (a, b) { return (a.id || 1e9) - (b.id || 1e9) || a.no - b.no; });
   // Typing an ID (394 or LVP-394) puts that member first
   var num = q.replace(ID_PREFIX.toLowerCase(), '').replace(/^0+/, '');
   if (/^\d+$/.test(num)) {
-    var exact = data.members.filter(function (m) { return String(m.no) === num; });
-    found = exact.concat(found.filter(function (m) { return String(m.no) !== num; }));
+    var exact = data.members.filter(function (m) { return String(m.id) === num; });
+    found = exact.concat(found.filter(function (m) { return String(m.id) !== num; }));
   }
   $('list').innerHTML = '<p class="sub">' + found.length + (found.length === 1 ? ' member' : ' members') + '</p><div class="list">' + found.slice(0, shown).map(function (m, i) {
-    return '<div class="item"><button class="who" data-i="' + i + '">' + avatar(m) + '<span><b>' + esc(m.name) + '</b><br><span class="sub">' + '<b>' + esc(memberId(m.no)) + '</b> ' + esc(m.business || m.occupation || '') + '</span></span></button><div hidden></div></div>';
+    return '<div class="item"><button class="who" data-i="' + i + '">' + avatar(m) + '<span><b>' + esc(m.name) + '</b><br><span class="sub">' + '<b>' + esc(idText(m)) + '</b> ' + (idGroup(m) ? '<i class="tag">' + idGroup(m) + '</i> ' : '') + esc(m.business || m.occupation || '') + '</span></span></button><div hidden></div></div>';
   }).join('') + '</div>' + (found.length > shown ? '<div class="wrap"><button class="big alt" id="more">Show more</button></div>' : '');
   each('#list [data-i]', function (b) {
     b.onclick = function () { var box = b.nextSibling, m = found[b.dataset.i];
@@ -279,7 +293,7 @@ function drawMembers() {
       if (box.querySelector('[data-edit]')) box.querySelector('[data-edit]').onclick = function () { editForm(box, m, function () { box.hidden = true; b.onclick(); }); };
       if (box.querySelector('[data-rec]')) box.querySelector('[data-rec]').onclick = function () {
         // Open this member on the Fees screen, in whichever list they are in this year
-        feeYear = Number(data.today.slice(0, 4)); feeQuery = memberId(m.no); feeOpen = String(m.no); feeShown = 30;
+        feeYear = Number(data.today.slice(0, 4)); feeQuery = m.name; feeOpen = String(m.no); feeShown = 30;
         var r = feeRows().filter(function (x) { return String(x.m.no) === feeOpen; })[0];
         feeView = r && !r.left ? 'Paid' : 'Pending';
         go('Fees');
@@ -289,19 +303,19 @@ function drawMembers() {
   });
   if ($('more')) $('more').onclick = function () { shown += 30; drawMembers(); };
 }
-function welcomeLink(name, mobile, code, no) {
-  var text = 'Namaste ' + name + '! Your Lok Vihar Park Good Morning Club member ID is ' + memberId(no) + '. Our app is ready: ' + location.href.split('#')[0] + ' Log in with your mobile number and code ' + code + '. Please keep this code to yourself.';
+function welcomeLink(name, mobile, code, id) {
+  var text = 'Namaste ' + name + '! The Lok Vihar Park Good Morning Club app is ready: ' + location.href.split('#')[0] + (id ? ' Your membership ID is ' + id + '.' : '') + ' Log in with your mobile number and code ' + code + '. Please keep this code to yourself.';
   return 'https://wa.me/91' + mobile + '?text=' + encodeURIComponent(text);
 }
 function drawCodes() {
   var q = codeQuery.toLowerCase();
-  var list = data.members.filter(function (m) { return m.code && (!q || (m.name + ' ' + m.mobile + ' ' + memberId(m.no)).toLowerCase().indexOf(q) > -1); })
+  var list = data.members.filter(function (m) { return m.code && (!q || (m.name + ' ' + m.mobile + ' ' + memberId(m)).toLowerCase().indexOf(q) > -1); })
     .sort(function (a, b) { return (a.sent ? 1 : 0) - (b.sent ? 1 : 0) || a.no - b.no; });
   var left = data.members.filter(function (m) { return m.code && !m.sent; }).length;
   $('codes').innerHTML = '<p class="sub">' + left + ' not sent yet</p><div class="list">' + list.slice(0, 15).map(function (m) {
     var d = phone(m.mobile);
-    return '<div class="item"><b>' + esc(m.name) + '</b> <span class="sub">' + esc(memberId(m.no)) + (m.sent ? ', sent ✓' : '') + '</span><div class="wrap">' +
-      (d ? '<a class="btn' + (m.sent ? ' alt' : '') + '" target="_blank" rel="noopener" data-no="' + esc(m.no) + '" href="' + esc(welcomeLink(m.name, d, m.code, m.no)) + '">' + (m.sent ? 'Send again' : 'Send code') + '</a>'
+    return '<div class="item"><b>' + esc(m.name) + '</b> <span class="sub">' + esc(idText(m)) + (m.sent ? ', sent ✓' : '') + '</span><div class="wrap">' +
+      (d ? '<a class="btn' + (m.sent ? ' alt' : '') + '" target="_blank" rel="noopener" data-no="' + esc(m.no) + '" href="' + esc(welcomeLink(m.name, d, m.code, memberId(m))) + '">' + (m.sent ? 'Send again' : 'Send code') + '</a>'
         : '<span class="sub">No valid mobile number: ' + esc(m.mobile) + '</span>') + '</div></div>';
   }).join('') + '</div>';
   each('[data-no]', function (a) {
@@ -315,7 +329,7 @@ function drawCodes() {
 }
 
 function removeMember(m) {
-  if (!confirm('Remove ' + m.name + ' (' + memberId(m.no) + ')? They will not be able to log in with this entry.')) return;
+  if (!confirm('Remove ' + m.name + ' (' + idText(m) + ')? They will not be able to log in with this entry.')) return;
   change('remove', {no: m.no, check: m.name}, function () {
     data.members = data.members.filter(function (x) { return x.no !== m.no; });
   }, function () { toast(m.name + ' removed'); });
@@ -341,21 +355,55 @@ function findDuplicates() {
   });
   return [['Same name and number. Very likely a duplicate.', same], ['Same number, different names. May be family sharing a phone.', number], ['Same name, different numbers. May be two different people.', name]];
 }
+var idQuery = '';
+// Founding members and team get their IDs here; everyone else gets one when the fee is paid
+function drawIds() {
+  if (!data.ids || !data.idRule) { $('ids').innerHTML = '<div class="panel">Membership IDs need the newest Code.gs. Deploy it as a New version in Apps Script.</div>'; return; }
+  var r = data.idRule, max = r.founders + r.team, f = 0, t = 0;
+  data.members.forEach(function (m) { if (m.id && m.id <= r.founders) f++; else if (m.id && m.id <= max) t++; });
+  $('ids').innerHTML = '<h3>Membership IDs</h3><div class="panel"><p>Founding members: <b>' + f + ' of ' + r.founders + '</b><br>Team: <b>' + t + ' of ' + r.team + '</b><br>Next paid member gets <b>' + memberId({id: data.ids.next}) + '</b></p>' +
+    (data.ids.waiting ? '<div class="wrap"><button class="big" id="allot">Give IDs to ' + data.ids.waiting + ' paid member' + (data.ids.waiting === 1 ? '' : 's') + '</button></div><p class="sub">Set the founding members and team first.</p>' : '') +
+    '<label for="iq">Set a founding or team member</label><input id="iq" type="search" placeholder="Type their name or number"><div id="ilist"></div></div>';
+  if ($('allot')) $('allot').onclick = function () {
+    if (!confirm('Have you set all founding and team members? IDs given now should not be changed later.')) return;
+    this.disabled = true;
+    change('allot', {}, null, function (x) { toast(x.given.length + ' IDs given'); });
+  };
+  function list() {
+    var q = idQuery.toLowerCase().trim();
+    var found = !q ? [] : data.members.filter(function (m) { return (m.name + ' ' + m.mobile + ' ' + memberId(m)).toLowerCase().indexOf(q) > -1; }).slice(0, 6);
+    $('ilist').innerHTML = found.map(function (m, i) {
+      var b = function (g, label) { return '<button class="alt" data-g="' + g + '" data-m="' + i + '">' + label + '</button>'; };
+      return '<div class="paid"><b>' + esc(m.name) + '</b> <span class="sub">' + esc(idText(m)) + (m.mobile ? ', ' + esc(m.mobile) : '') + '</span><div class="wrap">' + b('founder', 'Founding') + b('team', 'Team') + (m.id && m.id <= max ? b('none', 'Clear') : '') + '</div></div>';
+    }).join('') || (q ? '<p class="sub">No match.</p>' : '');
+    each('#ilist [data-g]', function (x) {
+      x.onclick = function () {
+        var m = found[x.dataset.m];
+        if (m.id > max && !confirm(m.name + ' already has ' + memberId(m) + '. Replace it?')) return;
+        each('#ilist button', function (y) { y.disabled = true; });
+        change('setid', {no: m.no, check: m.name, group: x.dataset.g}, null, function (res) {
+          m.id = res.id; idQuery = ''; drawIds(); toast(res.id ? m.name + ' is now ' + memberId(m) : 'ID cleared');
+        }).then(function () { each('#ilist button', function (y) { y.disabled = false; }); });
+      };
+    });
+  }
+  $('iq').value = idQuery; $('iq').oninput = function () { idQuery = this.value; list(); }; list();
+}
 var dupOpen = false, mergeOpen = false;
 function drawDuplicates() {
   var sets = findDuplicates(), total = sets.reduce(function (a, s) { return a + s[1].length; }, 0);
   var merge = data.dups || [], extra = merge.reduce(function (a, g) { return a + g.drop.length; }, 0), byNo = {};
   data.members.forEach(function (m) { byNo[m.no] = m; });
-  function who(no) { var m = byNo[no]; return m ? esc(m.name) + ' <span class="sub">' + esc(memberId(no)) + (m.photo ? ', has photo' : '') + (m.mobile ? ', ' + esc(m.mobile) : '') + '</span>' : esc(memberId(no)); }
+  function who(no) { var m = byNo[no]; return m ? esc(m.name) + ' <span class="sub">' + esc(idText(m)) + (m.photo ? ', has photo' : '') + (m.mobile ? ', ' + esc(m.mobile) : '') + '</span>' : 'Entry ' + esc(no); }
   $('dups').innerHTML = '<h3>Duplicate members</h3>' + (data.sameNo || []).map(function (x) {
-    return '<div class="panel"><b>Two members have the ID ' + esc(memberId(x.no)) + '</b><p class="sub">' + esc(x.names) + '. Give one of them an unused number in the Member No column of the Sheet.</p></div>';
+    return '<div class="panel"><b>Two members have ' + esc(x.column) + ' ' + esc(x.no) + '</b><p class="sub">' + esc(x.names) + '. Give one of them an unused number in that column of the Sheet.</p></div>';
   }).join('') + (extra ? '<div class="panel"><p><b>' + extra + ' repeated ' + (extra === 1 ? 'entry' : 'entries') + ' found</b></p><p class="sub">The entry with a photo and the most details is kept. Its blanks are filled from the others, and the others are hidden.</p><div class="wrap"><button class="big" id="mergeb">Merge all</button><button class="big alt" id="mlist">' + (mergeOpen ? 'Hide list' : 'See the list first') + '</button></div>' +
     (mergeOpen ? merge.map(function (g) { return '<div class="paid">Keep: ' + who(g.keep) + g.drop.map(function (no) { return '<br>Hide: ' + who(no); }).join('') + '</div>'; }).join('') : '') + '</div>' : '') +
     (!total ? (extra ? '' : '<p class="sub">No duplicates found.</p>') :
     '<button class="big alt" id="dupb">' + (dupOpen ? 'Hide' : 'Check ' + total + ' unclear case' + (total === 1 ? '' : 's')) + '</button>' + (!dupOpen ? '' : sets.map(function (s) {
       return s[1].length ? '<p style="margin:16px 0 8px"><b>' + s[0] + '</b></p>' + s[1].map(function (g) {
         return '<div class="list" style="margin-bottom:12px">' + g.map(function (m) {
-          return '<div class="item"><div class="who">' + avatar(m) + '<span><b>' + esc(m.name) + '</b><br><span class="sub">' + esc(memberId(m.no)) + (m.sent ? ', has a login code' : '') + '</span></span></div>' +
+          return '<div class="item"><div class="who">' + avatar(m) + '<span><b>' + esc(m.name) + '</b><br><span class="sub">' + esc(idText(m)) + (m.sent ? ', has a login code' : '') + '</span></span></div>' +
             [['Mobile', m.mobile], ['Work', m.occupation], ['Address', m.address], ['Email', m.email]].map(function (x) { return x[1] ? '<div class="sub">' + x[0] + ': ' + esc(x[1]) + '</div>' : ''; }).join('') +
             (m.no === data.me.no ? '<p class="sub">This is you.</p>' : '<div class="wrap"><button class="alt danger" data-dup="' + esc(m.no) + '">Remove this entry</button></div>') + '</div>';
         }).join('') + '</div>';
@@ -421,7 +469,7 @@ function feeRows() {
 function feeMessage(r) {
   var club = 'Lok Vihar Park Good Morning Club', kind = r.type === 'joining' ? 'joining fee' : 'renewal fee';
   return r.left ? 'Namaste ' + r.m.name + '! Your ' + club + ' ' + kind + ' for ' + feeYear + ': ' + rupees(r.left) + ' is pending' + (r.paid ? ' (' + rupees(r.paid) + ' received)' : '') + '. Please ignore this if you have already paid. Thank you.'
-    : 'Namaste ' + r.m.name + '! We have received your ' + club + ' ' + kind + ' of ' + rupees(r.paid) + ' for ' + feeYear + '. Member ID ' + memberId(r.m.no) + '. Thank you.';
+    : 'Namaste ' + r.m.name + '! We have received your ' + club + ' ' + kind + ' of ' + rupees(r.paid) + ' for ' + feeYear + (memberId(r.m) ? '. Your membership ID is ' + memberId(r.m) : '') + '. Thank you.';
 }
 function feePanel(r) {
   var d = phone(r.m.mobile), no = esc(r.m.no);
@@ -443,12 +491,12 @@ function drawFees() {
   each('[data-v]', function (b) { b.className = b.dataset.v === feeView ? '' : 'alt'; });
   var list = all.filter(function (r) {
     if (feeView === 'Pending' ? (!r.left || r.gone) : !r.paid) return false;
-    return !q || (r.m.name + ' ' + r.m.mobile + ' ' + memberId(r.m.no)).toLowerCase().indexOf(q) > -1;
+    return !q || (r.m.name + ' ' + r.m.mobile + ' ' + memberId(r.m)).toLowerCase().indexOf(q) > -1;
   });
   $('flist').innerHTML = !list.length ? '<div class="panel">' + (q ? 'No match in this list.' : feeView === 'Pending' ? 'Nobody is pending for ' + feeYear + '.' : 'No payments recorded for ' + feeYear + ' yet.') + '</div>' :
     '<div class="list">' + list.slice(0, feeShown).map(function (r) {
       var no = String(r.m.no);
-      return '<div class="item"><button class="who" data-f="' + esc(no) + '">' + avatar(r.m) + '<span><b>' + esc(r.m.name) + '</b><br><span class="sub"><b>' + esc(memberId(no)) + '</b> ' +
+      return '<div class="item"><button class="who" data-f="' + esc(no) + '">' + avatar(r.m) + '<span><b>' + esc(r.m.name) + '</b><br><span class="sub"><b>' + esc(idText(r.m)) + '</b> ' +
         (r.gone ? 'No longer a member, paid ' + rupees(r.paid) : r.left ? (r.paid ? rupees(r.paid) + ' paid, ' : '') + rupees(r.left) + ' pending' : rupees(r.paid) + ' paid, ' + r.type) + '</span></span></button>' + (feeOpen === no ? '<div>' + feePanel(r) + '</div>' : '') + '</div>';
     }).join('') + '</div>' + (list.length > feeShown ? '<div class="wrap"><button class="big alt" id="fmore">Show more</button></div>' : '');
   if ($('fmore')) $('fmore').onclick = function () { feeShown += 30; drawFees(); };
@@ -468,7 +516,7 @@ function drawFees() {
       e.preventDefault();
       var pay = {no: r.m.no, year: feeYear, type: ft ? ft.value : r.type, amount: Number($('fa').value), mode: $('fm').value, paidOn: $('fd').value};
       feeOpen = '';
-      change('pay', pay, function () { data.fees.push(Object.assign({name: r.m.name, by: data.me.name}, pay)); }, function () { toast(rupees(pay.amount) + ' from ' + r.m.name + ' saved'); });
+      change('pay', pay, function () { data.fees.push(Object.assign({name: r.m.name, by: data.me.name}, pay)); }, function (res) { toast(rupees(pay.amount) + ' from ' + r.m.name + ' saved' + (res.id ? '. New ID ' + memberId(res) : '')); });
     };
   }
 }
@@ -562,8 +610,8 @@ var TABS = {
   },
   Me: function () {
     var me = data.me;
-    view.innerHTML = '<canvas id="id" width="900" height="560"></canvas><div class="wrap"><button class="big" id="share">Share or save my card</button></div>' +
-      '<div class="panel" style="margin-top:12px"><label for="mine">Change my photo</label><input type="file" id="mine" accept="image/*"><p class="sub" style="margin-top:12px">Your login code</p><p class="code">' + esc(login.code) + '</p></div>' +
+    view.innerHTML = '<canvas id="id" width="900" height="560"></canvas><div class="wrap"><button class="big" id="share">Share or save my card</button></div><div style="height:12px"></div>' + myMembership() +
+      '<div class="panel"><label for="mine">Change my photo</label><input type="file" id="mine" accept="image/*"><p class="sub" style="margin-top:12px">Your login code</p><p class="code">' + esc(login.code) + '</p></div>' +
       '<div class="panel" id="mybox"><button class="big alt" id="myedit">Edit my details</button></div><button class="big alt" id="out">Log out</button>';
     $('myedit').onclick = function () { editForm($('mybox'), data.me, function () { $('mybox').innerHTML = ''; render(); }); };
     var c = $('id'), x = c.getContext('2d');
@@ -578,7 +626,8 @@ var TABS = {
       else { x.fillStyle = '#14513A'; x.fillRect(40, 220, 240, 240); x.fillStyle = '#fff'; x.font = '800 90px Mukta, sans-serif'; x.textAlign = 'center'; x.fillText(initials(me.name), 160, 372); x.textAlign = 'left'; }
       x.fillStyle = '#17211D'; x.font = '800 48px Mukta, sans-serif'; x.fillText(me.name, 320, 290, 540);
       x.font = '32px Mukta, sans-serif'; x.fillText(me.occupation || '', 320, 345, 540);
-      x.fillStyle = '#14513A'; x.font = '800 60px Mukta, sans-serif'; x.fillText(memberId(me.no), 320, 450);
+      x.fillStyle = '#14513A'; x.font = '800 60px Mukta, sans-serif'; x.fillText(memberId(me) || 'ID after fee payment', 320, 450, 540);
+      x.font = '28px Mukta, sans-serif'; x.fillText(idGroup(me), 320, 492);
     }
     var logo = new Image(), face = null;
     logo.onload = function () { draw(face); };
@@ -605,7 +654,7 @@ var TABS = {
   Admin: function () {
     if (!data.admin) return go('Home');
     if (!$('n')) {
-      view.innerHTML = '<div id="requests"></div><div id="dups"></div>' +
+      view.innerHTML = '<div id="requests"></div><div id="ids"></div><div id="dups"></div>' +
         '<h3>Send login codes</h3><input id="cq" type="search" aria-label="Search for a member" placeholder="Search name or number"><div id="codes"></div>' +
         '<h3>Post a notice</h3><div class="panel"><form id="n"><label for="nt">Title</label><input id="nt" required><label for="nm">Message</label><textarea id="nm" rows="3" required></textarea><label for="nd">Event date (optional)</label><input id="nd" type="date"><div class="wrap"><button class="big">Post notice</button></div></form></div>' +
         '<h3>Add a club photo</h3><div class="panel"><form id="g"><label for="gt">Caption</label><input id="gt" required><label for="gl">Photo</label><input id="gl" type="file" accept="image/*" required><div class="wrap"><button class="big">Add photo</button></div></form></div>';
@@ -635,10 +684,11 @@ var TABS = {
         var action = btn.dataset.a, row = btn.dataset.r;
         if (action === 'reject' && !confirm('Reject this request?')) return;
         change(action, {no: row}, function () { data.pending = data.pending.filter(function (m) { return String(m.row) !== row; }); }, function (r) {
-          if (r.approved) toast(r.approved.auto ? r.approved.name + ' approved as ' + memberId(r.approved.no) + '. Their app opens by itself.' : r.approved.name + ' approved. Send their code below.');
+          if (r.approved) toast(r.approved.auto ? r.approved.name + ' approved. Their app opens by itself.' : r.approved.name + ' approved. Send their code below.');
         });
       };
     });
+    drawIds();
     drawDuplicates();
     drawCodes();
   }
