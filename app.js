@@ -21,11 +21,11 @@ function call(action, extra) { return api(Object.assign({action: action}, login,
 
 /* ---------- keeping data fresh ---------- */
 // Saved on this phone so the app opens at once. Codes and health details are never saved.
-function save() {
+function storeData() {
   if (!data) return;
   var copy = JSON.parse(JSON.stringify(data));
-  delete copy.pending; delete copy.fees; delete copy.feesView; delete copy.feeRates;
-  copy.members.concat([copy.me]).forEach(function (m) { delete m.code; delete m.sent; delete m.joined; delete m.reference; delete m.blood; delete m.emergency; });
+  delete copy.pending; delete copy.fees; delete copy.feesView; delete copy.dups; delete copy.sameNo; delete copy.feeRates;
+  copy.members.concat([copy.me]).forEach(function (m) { delete m.code; delete m.sent; delete m.joined; delete m.reference; delete m.dob; delete m.dom; delete m.registered; delete m.blood; delete m.emergency; });
   copy.admin = false;
   write('lpgc_data', copy);
 }
@@ -39,7 +39,7 @@ function refresh() {
     if (d.waiting) return showWaiting(d.name);
     var first = !data || nav.hidden;
     var changed = JSON.stringify(d) !== JSON.stringify(data);
-    data = d; save();
+    data = d; storeData();
     // Do not redraw while someone is typing or has a half filled form
     if (first || (changed && !typing())) render();
   }).catch(function (e) {
@@ -56,7 +56,7 @@ function typing() {
 // Show the result at once, then confirm with the server
 function change(action, extra, apply, done) {
   seq++; busy++; $('sync').className = 'on';
-  if (apply) { apply(); save(); render(); }
+  if (apply) { apply(); storeData(); render(); }
   return call(action, extra).then(function (r) { busy--; if (done) done(r); })
     .catch(function (e) { busy--; toast(e.message); })
     .then(function () { seq++; loading = false; $('sync').className = ''; return refresh(); });
@@ -96,7 +96,7 @@ function shrink(file, max, square) {
 
 /* ---------- logged out ---------- */
 function logout() {
-  write('lpgc_login', null); write('lpgc_data', null);
+  write('lpgc_login', null); write('lpgc_data', null); write('lpgc_wish', null);
   login = data = null; seq++; tab = 'Home'; showLogin();
 }
 function showLogin() {
@@ -111,7 +111,7 @@ function showLogin() {
     call('load').then(function (d) {
       write('lpgc_login', login);
       if (d.waiting) return showWaiting(d.name);
-      data = d; loadedAt = Date.now(); save(); render();
+      data = d; loadedAt = Date.now(); storeData(); render();
     }).catch(function (err) { login = null; b.disabled = false; b.textContent = 'Log in'; toast(err.message); });
   };
   $('reg').onclick = showRegister;
@@ -196,20 +196,66 @@ function go(t) {
 }
 function details(m) {
   var d = phone(m.mobile);
-  return [['Work', m.occupation], ['Services', m.business], ['Mobile', m.mobile], ['Email', m.email], ['Address', m.address], ['Office', m.occAddress],
-    ['Native place', m.native], ['Also with', m.assoc], ['Blood group', m.blood], ['Emergency', m.emergency],
-    ['Date of birth', dmy(m.dob || '')], ['Marriage anniversary', dmy(m.dom || '')], ['Reference', m.reference]]
-    .map(function (x) { return x[1] ? '<div class="sub">' + x[0] + ': ' + esc(x[1]) + '</div>' : ''; }).join('') +
+  var rows = [['Mobile', m.mobile], ['Email', m.email], ['Address', m.address], ['Work', m.occupation], ['Office', m.occAddress], ['Services', m.business],
+    ['Native place', m.native], ['Also with', m.assoc]];
+  // Admins see every field, including the empty ones, so they know what is missing
+  if (data.admin) rows = rows.concat([['Date of birth', dmy(m.dob || '')], ['Marriage anniversary', dmy(m.dom || '')], ['Blood group', m.blood],
+    ['Emergency contact', m.emergency], ['Reference', m.reference], ['Registered on', dmy(m.registered || '')]]);
+  return rows.map(function (x) {
+    return x[1] ? '<div class="sub">' + x[0] + ': <span class="val">' + esc(x[1]) + '</span></div>' : data.admin ? '<div class="sub">' + x[0] + ': <i>Not given</i></div>' : '';
+  }).join('') +
     (d ? '<div class="wrap"><a class="btn" href="tel:+91' + d + '">Call</a><a class="btn alt" target="_blank" rel="noopener" href="https://wa.me/91' + d + '">WhatsApp</a></div>' : '');
+}
+// Edit form, used by members for themselves and by admins for anyone. Sends only what was changed.
+function editForm(box, m, cancel) {
+  if (!loadedAt) return toast('Still updating. Try again in a moment.');
+  var iso = /^\d{4}-\d\d-\d\d$/, dom = m.dom || '', set = dom === 'Unmarried' || dom === 'Not shared';
+  var fields = (data.admin ? [['name','Name'],['mobile','Mobile number','tel']] : []).concat([['dob','Date of birth','date'],['dom','Marriage anniversary'],['address','Home address, ending with PIN code'],
+    ['email','Email'],['occupation','Occupation or business'],['occAddress','Business address'],['business','Services offered'],['native','Native place'],['assoc','Other organisations'],
+    ['blood','Blood group (only admins see this)'],['emergency','Emergency contact (only admins see this)']], data.admin ? [['reference','Reference'],['registered','Registered on','date']] : []);
+  box.innerHTML = '<form id="ef"><h3>Edit details</h3>' + fields.map(function (f) {
+    var v = String(m[f[0]] || ''), id = 'e-' + f[0];
+    if (f[0] === 'dom') return '<label for="e-ms">' + f[1] + '</label><select id="e-ms"><option value="">Not given</option><option value="date">Married, enter date</option><option>Unmarried</option><option>Not shared</option></select>' +
+      '<div id="e-domw"><label for="e-dom">Anniversary date</label><input id="e-dom" type="date" min="1900-01-01" max="' + data.today + '" value="' + (iso.test(v) ? v : '') + '"></div>' + (v && !set && !iso.test(v) ? '<p class="sub">Saved now as: ' + esc(v) + '</p>' : '');
+    var date = f[2] === 'date';
+    return '<label for="' + id + '">' + f[1] + '</label><input id="' + id + '" type="' + (f[2] || 'text') + '" maxlength="200"' + (date ? ' min="1900-01-01" max="' + data.today + '"' : '') + ' value="' + esc(date && !iso.test(v) ? '' : v) + '">' + (date && v && !iso.test(v) ? '<p class="sub">Saved now as: ' + esc(v) + '</p>' : '');
+  }).join('') + '<div class="wrap"><button class="big" id="esave">Save details</button><button type="button" class="big alt" id="eno">Close without saving</button></div></form>';
+  $('e-ms').value = set ? dom : dom ? 'date' : '';
+  function showDate() { $('e-domw').hidden = $('e-ms').value !== 'date'; }
+  $('e-ms').onchange = showDate; showDate();
+  function values() {
+    var o = {};
+    fields.forEach(function (f) { o[f[0]] = f[0] === 'dom' ? ($('e-ms').value === 'date' ? $('e-dom').value : $('e-ms').value) : $('e-' + f[0]).value.trim(); });
+    return o;
+  }
+  var before = values();
+  $('eno').onclick = cancel;
+  $('ef').onsubmit = function (e) {
+    e.preventDefault();
+    var now = values(), form = {}, save = $('esave');
+    Object.keys(now).forEach(function (k) { if (now[k] !== before[k]) form[k] = now[k]; });
+    if (!Object.keys(form).length) return toast('Nothing was changed');
+    if (form.mobile && m.no !== data.me.no && !confirm('Change the mobile number? ' + m.name + ' will have to log in again with the new number and the same code.')) return;
+    save.disabled = true; save.textContent = 'Saving…';
+    // Waits for the server, so nothing typed is lost if a field is not accepted
+    change('edit', {no: m.no, check: m.name, form: form}, null, function () {
+      data.members.concat([data.me]).forEach(function (x) { if (x.no === m.no) Object.assign(x, form); });
+      if (form.mobile && m.no === data.me.no) { login.mobile = form.mobile; write('lpgc_login', login); }
+      storeData(); box.innerHTML = ''; render(); toast('Details saved');
+    }).then(function () { if (document.body.contains(save)) { save.disabled = false; save.textContent = 'Save details'; } });
+  };
+  box.scrollIntoView({block: 'start'});
 }
 // Year, amount and date of each membership payment, newest first
 function membership(m) {
   var list = data.fees || data.feesView;
   if (!list) return '';
   var pays = list.filter(function (p) { return String(p.no) === String(m.no); }).sort(function (a, b) { return b.year - a.year || (a.paidOn < b.paidOn ? 1 : -1); });
-  return '<div class="paid"><b>Membership received</b>' + (pays.length ? '<table><tr><th>Year</th><th>Amount</th><th>Date</th></tr>' + pays.map(function (p) {
+  var now = Number(data.today.slice(0, 4));
+  var due = pays.some(function (p) { return p.year === now; }) ? '' : '<tr><td>' + now + '</td><td>Not received</td><td>Not received</td></tr>';
+  return '<div class="paid"><b>Membership received</b><table><tr><th>Year</th><th>Amount</th><th>Date</th></tr>' + due + pays.map(function (p) {
     return '<tr><td>' + esc(p.year) + '</td><td>' + rupees(p.amount) + '</td><td>' + esc(dmy(p.paidOn)) + '</td></tr>';
-  }).join('') + '</table>' : '<p class="sub">Nothing recorded yet.</p>') + (data.fees ? '<button class="alt" data-rec>Add or change payment</button>' : '') + '</div>';
+  }).join('') + '</table>' + (data.fees ? '<button class="alt" data-rec>Add or change payment</button>' : '') + '</div>';
 }
 function drawMembers() {
   var q = query.toLowerCase();
@@ -228,8 +274,9 @@ function drawMembers() {
   }).join('') + '</div>' + (found.length > shown ? '<div class="wrap"><button class="big alt" id="more">Show more</button></div>' : '');
   each('#list [data-i]', function (b) {
     b.onclick = function () { var box = b.nextSibling, m = found[b.dataset.i];
-      box.innerHTML = details(m) + membership(m) + (data.admin && m.no !== data.me.no ? '<div class="wrap"><button class="alt danger">Remove member</button></div>' : '');
+      box.innerHTML = details(m) + membership(m) + (data.admin ? '<div class="wrap"><button class="alt" data-edit>Edit details</button></div>' : '') + (data.admin && m.no !== data.me.no ? '<div class="wrap"><button class="alt danger">Remove member</button></div>' : '');
       if (box.querySelector('.danger')) box.querySelector('.danger').onclick = function () { removeMember(m); };
+      if (box.querySelector('[data-edit]')) box.querySelector('[data-edit]').onclick = function () { editForm(box, m, function () { box.hidden = true; b.onclick(); }); };
       if (box.querySelector('[data-rec]')) box.querySelector('[data-rec]').onclick = function () {
         // Open this member on the Fees screen, in whichever list they are in this year
         feeYear = Number(data.today.slice(0, 4)); feeQuery = memberId(m.no); feeOpen = String(m.no); feeShown = 30;
@@ -275,9 +322,11 @@ function removeMember(m) {
 }
 // Groups entries that share a phone number or a name. It only suggests; the admin decides.
 function findDuplicates() {
+  var auto = {}; // already handled by the merge button
+  (data.dups || []).forEach(function (g) { g.drop.forEach(function (no) { auto[no] = 1; }); });
   function group(key) {
     var map = {};
-    data.members.forEach(function (m) { var k = key(m); if (k) (map['k' + k] = map['k' + k] || []).push(m); });
+    data.members.filter(function (m) { return !auto[m.no]; }).forEach(function (m) { var k = key(m); if (k) (map['k' + k] = map['k' + k] || []).push(m); });
     return Object.keys(map).map(function (k) { return map[k]; }).filter(function (g) { return g.length > 1; });
   }
   function plain(m) { return m.name.toLowerCase().replace(/\b(mr|mrs|ms|shri|smt|sh|dr|ca|ji)\b/g, '').replace(/[^a-z\u0900-\u097f]/g, ''); }
@@ -292,11 +341,18 @@ function findDuplicates() {
   });
   return [['Same name and number. Very likely a duplicate.', same], ['Same number, different names. May be family sharing a phone.', number], ['Same name, different numbers. May be two different people.', name]];
 }
-var dupOpen = false;
+var dupOpen = false, mergeOpen = false;
 function drawDuplicates() {
   var sets = findDuplicates(), total = sets.reduce(function (a, s) { return a + s[1].length; }, 0);
-  $('dups').innerHTML = '<h3>Duplicate members</h3>' + (!total ? '<p class="sub">No duplicates found.</p>' :
-    '<button class="big alt" id="dupb">' + (dupOpen ? 'Hide' : 'Check ' + total + ' possible duplicate' + (total === 1 ? '' : 's')) + '</button>' + (!dupOpen ? '' : sets.map(function (s) {
+  var merge = data.dups || [], extra = merge.reduce(function (a, g) { return a + g.drop.length; }, 0), byNo = {};
+  data.members.forEach(function (m) { byNo[m.no] = m; });
+  function who(no) { var m = byNo[no]; return m ? esc(m.name) + ' <span class="sub">' + esc(memberId(no)) + (m.photo ? ', has photo' : '') + (m.mobile ? ', ' + esc(m.mobile) : '') + '</span>' : esc(memberId(no)); }
+  $('dups').innerHTML = '<h3>Duplicate members</h3>' + (data.sameNo || []).map(function (x) {
+    return '<div class="panel"><b>Two members have the ID ' + esc(memberId(x.no)) + '</b><p class="sub">' + esc(x.names) + '. Give one of them an unused number in the Member No column of the Sheet.</p></div>';
+  }).join('') + (extra ? '<div class="panel"><p><b>' + extra + ' repeated ' + (extra === 1 ? 'entry' : 'entries') + ' found</b></p><p class="sub">The entry with a photo and the most details is kept. Its blanks are filled from the others, and the others are hidden.</p><div class="wrap"><button class="big" id="mergeb">Merge all</button><button class="big alt" id="mlist">' + (mergeOpen ? 'Hide list' : 'See the list first') + '</button></div>' +
+    (mergeOpen ? merge.map(function (g) { return '<div class="paid">Keep: ' + who(g.keep) + g.drop.map(function (no) { return '<br>Hide: ' + who(no); }).join('') + '</div>'; }).join('') : '') + '</div>' : '') +
+    (!total ? (extra ? '' : '<p class="sub">No duplicates found.</p>') :
+    '<button class="big alt" id="dupb">' + (dupOpen ? 'Hide' : 'Check ' + total + ' unclear case' + (total === 1 ? '' : 's')) + '</button>' + (!dupOpen ? '' : sets.map(function (s) {
       return s[1].length ? '<p style="margin:16px 0 8px"><b>' + s[0] + '</b></p>' + s[1].map(function (g) {
         return '<div class="list" style="margin-bottom:12px">' + g.map(function (m) {
           return '<div class="item"><div class="who">' + avatar(m) + '<span><b>' + esc(m.name) + '</b><br><span class="sub">' + esc(memberId(m.no)) + (m.sent ? ', has a login code' : '') + '</span></span></div>' +
@@ -305,10 +361,43 @@ function drawDuplicates() {
         }).join('') + '</div>';
       }).join('') : '';
     }).join('')));
+  if ($('mlist')) $('mlist').onclick = function () { mergeOpen = !mergeOpen; drawDuplicates(); };
+  if ($('mergeb')) $('mergeb').onclick = function () {
+    if (!confirm('Merge ' + extra + ' repeated entries?')) return;
+    this.disabled = true; this.textContent = 'Merging…';
+    change('merge', {}, null, function (r) { data.dups = []; drawDuplicates(); toast(r.merged + ' repeated entries merged'); });
+  };
   if ($('dupb')) $('dupb').onclick = function () { dupOpen = !dupOpen; drawDuplicates(); };
   each('[data-dup]', function (b) {
     b.onclick = function () { removeMember(data.members.filter(function (m) { return String(m.no) === b.dataset.dup; })[0]); };
   });
+}
+
+/* ---------- birthday and anniversary wishes ---------- */
+var CLUB = 'Lok Vihar Park Good Morning Club';
+var WISH = {
+  birthday: {label: 'Birthday', text: 'Dear {name},\n\nWish you a very happy birthday! 🎂 May the year ahead bring you good health, happiness and success.'},
+  anniversary: {label: 'Marriage anniversary', text: 'Dear {name},\n\nWish you both a very happy marriage anniversary! 💐 May your life together always be full of love, good health and happiness.'}
+};
+function signature() { return 'Regards,\n' + data.me.name + (data.admin ? '\n' + CLUB : ''); }
+// Each person's own wording and signature are remembered on their phone
+function wishForm(box, m, kind) {
+  if (box.innerHTML) { box.innerHTML = ''; return; }
+  each('[id^=w]', function (x) { x.innerHTML = ''; });
+  var saved = read('lpgc_wish') || {};
+  function fill(t) { return t.split('{name}').join(m.name); }
+  box.innerHTML = '<form><label for="wt">Message</label><textarea id="wt" rows="6"></textarea><label for="ws">Signed by</label><textarea id="ws" rows="3"></textarea>' +
+    '<div class="wrap"><a class="btn big" id="wgo" target="_blank" rel="noopener">Send on WhatsApp</a><button type="button" class="big alt" id="wdef">Use the standard message</button></div></form>';
+  $('wt').value = fill(saved[kind] || WISH[kind].text); $('ws').value = saved.sign || signature();
+  function link() { $('wgo').href = 'https://wa.me/91' + phone(m.mobile) + '?text=' + encodeURIComponent(($('wt').value.trim() + '\n\n' + $('ws').value.trim()).trim()); }
+  $('wt').oninput = $('ws').oninput = link; link();
+  $('wgo').onclick = function () {
+    var text = $('wt').value.split(m.name).join('{name}'), sign = $('ws').value;
+    saved[kind] = text === WISH[kind].text ? '' : text; saved.sign = sign === signature() ? '' : sign;
+    write('lpgc_wish', saved);
+    setTimeout(function () { box.innerHTML = ''; }, 300);
+  };
+  $('wdef').onclick = function () { $('wt').value = fill(WISH[kind].text); $('ws').value = signature(); link(); };
 }
 
 /* ---------- fees (only for admins with the fees role) ---------- */
@@ -402,23 +491,23 @@ var TABS = {
   Home: function () {
     var a = data.attendance, md = data.today.slice(5), party = [];
     data.members.forEach(function (m) {
-      if (m.birthday === md) party.push([m, 'Happy birthday']);
-      if (m.anniversary === md) party.push([m, 'Happy anniversary']);
+      if (m.birthday === md) party.push([m, 'birthday']);
+      if (m.anniversary === md) party.push([m, 'anniversary']);
     });
     var h = new Date().getHours(), hello = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
     var news = data.notices[0];
     view.innerHTML = '<div class="dawn"><h2>' + hello + ', ' + esc(data.me.name.split(' ')[0]) + '</h2><p>' + a.today.length + (a.today.length === 1 ? ' member' : ' members') + ' in the park today</p><div class="orb"><b>' + a.mine + '</b><span>your days this month</span></div></div>' +
       '<button class="big" id="in"' + (a.done ? ' disabled' : '') + '>' + (a.done ? 'You are marked present ✓' : 'I am here today') + '</button>' +
-      (a.today.length ? '<p class="sub" style="margin-top:8px">' + esc(a.today.join(', ')) + '</p>' : '') +
+      (a.today.length ? '<p class="sub" style="margin-top:8px"><b>Here today:</b> ' + esc(a.today.join(', ')) + '</p>' : '') +
       (data.admin ? '<div class="wrap"><button class="big alt" id="adm">Admin' + (data.pending.length ? ' (' + data.pending.length + ' waiting)' : '') + '</button></div>' : '') +
       (data.fees ? '<div class="wrap"><button class="big alt" id="fee">Fees</button></div>' : '') +
-      (party.length ? '<h3>Celebrating today</h3><div class="list">' + party.map(function (p) {
-        var d = phone(p[0].mobile);
-        return '<div class="item"><div class="who">' + avatar(p[0]) + '<span><b>' + esc(p[0].name) + '</b><br><span class="sub">' + p[1] + '</span></span>' +
-          (d ? '<a class="btn alt" target="_blank" rel="noopener" href="https://wa.me/91' + d + '?text=' + encodeURIComponent(p[1] + ', ' + p[0].name + '!') + '">Wish</a>' : '') + '</div></div>';
+      (party.length ? '<h3>Celebrating today</h3><div class="list">' + party.map(function (p, i) {
+        return '<div class="item"><div class="who">' + avatar(p[0]) + '<span><b>' + esc(p[0].name) + '</b><br><span class="sub">' + WISH[p[1]].label + '</span></span>' +
+          (phone(p[0].mobile) && p[0].no !== data.me.no ? '<button class="alt" data-w="' + i + '">Wish</button>' : '') + '</div><div id="w' + i + '"></div></div>';
       }).join('') + '</div>' : '') +
       (news ? '<h3>Latest notice</h3><div class="panel"><b>' + esc(news.title) + '</b><p>' + esc(news.message) + '</p></div>' : '') +
       (ONESIGNAL_APP_ID ? '<div class="wrap"><button class="big alt" id="bell">Turn on notifications</button></div>' : '');
+    each('[data-w]', function (b) { b.onclick = function () { var p = party[b.dataset.w]; wishForm($('w' + b.dataset.w), p[0], p[1]); }; });
     $('in').onclick = function () {
       change('checkin', {}, function () { a.done = true; a.mine++; a.today.push(data.me.name); });
     };
@@ -475,7 +564,8 @@ var TABS = {
     var me = data.me;
     view.innerHTML = '<canvas id="id" width="900" height="560"></canvas><div class="wrap"><button class="big" id="share">Share or save my card</button></div>' +
       '<div class="panel" style="margin-top:12px"><label for="mine">Change my photo</label><input type="file" id="mine" accept="image/*"><p class="sub" style="margin-top:12px">Your login code</p><p class="code">' + esc(login.code) + '</p></div>' +
-      '<button class="big alt" id="out">Log out</button>';
+      '<div class="panel" id="mybox"><button class="big alt" id="myedit">Edit my details</button></div><button class="big alt" id="out">Log out</button>';
+    $('myedit').onclick = function () { editForm($('mybox'), data.me, function () { $('mybox').innerHTML = ''; render(); }); };
     var c = $('id'), x = c.getContext('2d');
     function draw(img) {
       x.fillStyle = '#fff'; x.fillRect(0, 0, 900, 560);
