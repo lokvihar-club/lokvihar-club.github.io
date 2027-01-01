@@ -13,7 +13,6 @@ var ID_PREFIX = 'LVP-'; // change this to change how every member ID looks
 // m.no is a fixed number used inside the app. m.id is the Membership ID people see.
 function memberId(m) { return m && m.id ? ID_PREFIX + String(m.id).padStart(3, '0') : ''; }
 function idText(m) { return memberId(m) || 'No ID yet'; }
-function idGroup(m) { var r = data.idRule; return !m.id || !r ? '' : m.id <= r.founders ? 'Founding member' : m.id <= r.founders + r.team ? 'Team' : ''; }
 function phone(x) { var d = String(x || '').replace(/\D/g, '').slice(-10); return d.length === 10 ? d : ''; }
 function api(body) {
   if (!API_URL) return Promise.reject(new Error('App is not set up yet: add API_URL in config.js'));
@@ -284,7 +283,7 @@ function drawMembers() {
     found = exact.concat(found.filter(function (m) { return String(m.id) !== num; }));
   }
   $('list').innerHTML = '<p class="sub">' + found.length + (found.length === 1 ? ' member' : ' members') + '</p><div class="list">' + found.slice(0, shown).map(function (m, i) {
-    return '<div class="item"><button class="who" data-i="' + i + '">' + avatar(m) + '<span><b>' + esc(m.name) + '</b><br><span class="sub">' + '<b>' + esc(idText(m)) + '</b> ' + (idGroup(m) ? '<i class="tag">' + idGroup(m) + '</i> ' : '') + esc(m.business || m.occupation || '') + '</span></span></button><div hidden></div></div>';
+    return '<div class="item"><button class="who" data-i="' + i + '">' + avatar(m) + '<span><b>' + esc(m.name) + '</b><br><span class="sub">' + '<b>' + esc(idText(m)) + '</b> ' + esc(m.business || m.occupation || '') + '</span></span></button><div hidden></div></div>';
   }).join('') + '</div>' + (found.length > shown ? '<div class="wrap"><button class="big alt" id="more">Show more</button></div>' : '');
   each('#list [data-i]', function (b) {
     b.onclick = function () { var box = b.nextSibling, m = found[b.dataset.i];
@@ -640,7 +639,6 @@ var TABS = {
       x.fillStyle = '#17211D'; x.font = '800 48px Mukta, sans-serif'; x.fillText(me.name, 320, 290, 540);
       x.font = '32px Mukta, sans-serif'; x.fillText(me.occupation || '', 320, 345, 540);
       x.fillStyle = '#14513A'; x.font = '800 60px Mukta, sans-serif'; x.fillText(memberId(me) || 'ID after fee payment', 320, 450, 540);
-      x.font = '28px Mukta, sans-serif'; x.fillText(idGroup(me), 320, 492);
     }
     var logo = new Image(), face = null;
     logo.onload = function () { draw(face); };
