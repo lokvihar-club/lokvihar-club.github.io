@@ -400,7 +400,8 @@ function drawDuplicates() {
   data.members.forEach(function (m) { byNo[m.no] = m; });
   function who(no) { var m = byNo[no]; return m ? esc(m.name) + ' <span class="sub">' + esc(idText(m)) + (m.photo ? ', has photo' : '') + (m.mobile ? ', ' + esc(m.mobile) : '') + '</span>' : 'Entry ' + esc(no); }
   $('dups').innerHTML = '<h3>Duplicate members</h3>' + (data.sameNo || []).map(function (x) {
-    return '<div class="panel"><b>Two members have ' + esc(x.column) + ' ' + esc(x.no) + '</b><p class="sub">' + esc(x.names) + '. Give one of them an unused number in that column of the Sheet.</p></div>';
+    var id = x.column === 'Membership ID';
+    return '<div class="panel"><b>Two members have the same ' + (id ? 'ID, ' + esc(memberId({id: x.no})) : 'Member No, ' + esc(x.no)) + '</b><p class="sub">' + esc(x.names) + '. ' + (id ? 'Under Membership IDs above, search for the one whose ID should change and tap Founding or Team. They get the next free number.' : 'Give one of them an unused number in that column of the Sheet.') + '</p></div>';
   }).join('') + (extra ? '<div class="panel"><p><b>' + extra + ' repeated ' + (extra === 1 ? 'entry' : 'entries') + ' found</b></p><p class="sub">The entry with a photo and the most details is kept. Its blanks are filled from the others, and the others are hidden.</p><div class="wrap"><button class="big" id="mergeb">' + label() + '</button><button class="big alt" id="mlist">' + (mergeOpen ? 'Hide list' : 'See the list first') + '</button></div>' +
     (mergeOpen ? '<p class="sub" style="margin-top:12px">Untick anyone who is a different person. They stay as a separate member.</p>' + merge.map(function (g) {
       return '<div class="paid">' + all(g).map(function (no) {
